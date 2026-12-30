@@ -1,11 +1,12 @@
 import express from "express";
-import { randomUUID } from "crypto";
-import { readData, writeData } from "../utils/fileStore.js";
+import { randomUUID } from "node:crypto";
+import { route, fields } from "../utils/fileStore.js";
 
 const router = express.Router();
 
-const FILE = "orders.json";
-const MENU = "menu.json";
+const missing = {
+  message: "Order not found",
+};
 
 const statuses = [
   "Received",
@@ -16,64 +17,84 @@ const statuses = [
 ];
 
 // READ ALL ORDERS
-router.get("/", async (req, res, next) => {
-  try {
-    const orders = await readData(FILE);
-
-    orders.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+router.get(
+  "/",
+  route(async (req, res, db) => {
+    const orders = await db
+      .collection("orders")
+      .find({}, fields)
+      .sort({ createdAt: -1 })
+      .toArray();
 
     res.json(orders);
-  } catch (error) {
-    next(error);
-  }
-});
+  })
+);
 
 // READ SINGLE ORDER
-router.get("/:id", async (req, res, next) => {
-  try {
-    const orders = await readData(FILE);
-
-    const order = orders.find((item) => item.id === req.params.id);
+router.get(
+  "/:id",
+  route(async (req, res, db) => {
+    const order = await db.collection("orders").findOne(
+      {
+        id: req.params.id,
+      },
+      fields
+    );
 
     if (!order) {
-      return res.status(404).json({
-        message: "Order not found",
-      });
+      return res.status(404).json(missing);
     }
 
     res.json(order);
-  } catch (error) {
-    next(error);
-  }
-});
+  })
+);
 
 // CREATE ORDER
-router.post("/", async (req, res, next) => {
-  try {
-    const { customerName, address, phone, items } = req.body;
+router.post(
+  "/",
+  route(async (req, res, db) => {
+    const {
+      customerName,
+      address,
+      phone,
+      items,
+    } = req.body || {};
 
     if (
-      !customerName?.trim() ||
-      !address?.trim() ||
-      !/^[0-9]{10}$/.test(phone || "") ||
+      typeof customerName !== "string" ||
+      !customerName.trim() ||
+      typeof address !== "string" ||
+      !address.trim() ||
+      typeof phone !== "string" ||
+      !/^[0-9]{10}$/.test(phone) ||
       !Array.isArray(items) ||
-      items.length === 0
+      !items.length ||
+      items.some((item) => typeof item?.foodId !== "string")
     ) {
       return res.status(400).json({
-        message: "Enter valid customer details and cart items.",
+        message: "Invalid customer details or cart",
       });
     }
 
-    const menu = await readData(MENU);
+    // FETCH AVAILABLE FOOD ITEMS
+    const menu = await db
+      .collection("menu")
+      .find({
+        id: {
+          $in: items.map((item) => item.foodId),
+        },
+        available: true,
+      })
+      .toArray();
 
     const orderItems = [];
 
-    for (const cartItem of items) {
+    for (const item of items) {
       const food = menu.find(
-        (item) => item.id === cartItem.foodId && item.available,
+        (f) => f.id === item.foodId
       );
 
-      const quantity = Number(cartItem.quantity);
+      const quantity = Number(item.quantity);
 
       if (
         !food ||
@@ -82,7 +103,7 @@ router.post("/", async (req, res, next) => {
         quantity > 20
       ) {
         return res.status(400).json({
-          message: "Invalid cart items.",
+          message: "Invalid cart items",
         });
       }
 
@@ -91,86 +112,90 @@ router.post("/", async (req, res, next) => {
         name: food.name,
         price: food.price,
         quantity,
-        image: food.image || "/images/food-placeholder.jpg",
+        image:
+          food.image || "/images/food-placeholder.jpg",
       });
     }
 
-    const newOrder = {
+    // CREATE NEW ORDER
+    const order = {
       id: randomUUID(),
       customerName: customerName.trim(),
       address: address.trim(),
       phone,
       items: orderItems,
+
       total: orderItems.reduce(
-        (sum, item) => sum + item.price * item.quantity,
-        0,
+        (sum, i) => sum + i.price * i.quantity,
+        0
       ),
+
       status: "Received",
       createdAt: new Date().toISOString(),
     };
 
-    const orders = await readData(FILE);
+    // SAVE ORDER TO MONGODB
+    await db.collection("orders").insertOne({
+      ...order,
+    });
 
-    orders.push(newOrder);
-
-    await writeData(FILE, orders);
-
-    res.status(201).json(newOrder);
-  } catch (error) {
-    next(error);
-  }
-});
+    res.status(201).json(order);
+  })
+);
 
 // UPDATE ORDER STATUS
-router.patch("/:id/status", async (req, res, next) => {
-  try {
-    const orders = await readData(FILE);
+router.patch(
+  "/:id/status",
+  route(async (req, res, db) => {
+    const status = req.body?.status;
 
-    const order = orders.find((item) => item.id === req.params.id);
-
-    if (!order) {
-      return res.status(404).json({
-        message: "Order not found",
-      });
-    }
-
-    if (!statuses.includes(req.body.status)) {
+    if (!statuses.includes(status)) {
       return res.status(400).json({
         message: "Invalid order status",
       });
     }
 
-    order.status = req.body.status;
+    const order = await db
+      .collection("orders")
+      .findOneAndUpdate(
+        {
+          id: req.params.id,
+        },
+        {
+          $set: {
+            status,
+          },
+        },
+        {
+          ...fields,
+          returnDocument: "after",
+        }
+      );
 
-    await writeData(FILE, orders);
-
-    res.json(order);
-  } catch (error) {
-    next(error);
-  }
-});
-
-// DELETE ORDER
-router.delete("/:id", async (req, res, next) => {
-  try {
-    const orders = await readData(FILE);
-
-    const updatedOrders = orders.filter((item) => item.id !== req.params.id);
-
-    if (updatedOrders.length === orders.length) {
-      return res.status(404).json({
-        message: "Order not found",
-      });
+    if (!order) {
+      return res.status(404).json(missing);
     }
 
-    await writeData(FILE, updatedOrders);
+    res.json(order);
+  })
+);
+
+// DELETE ORDER
+router.delete(
+  "/:id",
+  route(async (req, res, db) => {
+    const result = await db.collection("orders").deleteOne({
+      id: req.params.id,
+    });
+
+    if (!result.deletedCount) {
+      return res.status(404).json(missing);
+    }
 
     res.json({
       message: "Order deleted successfully",
     });
-  } catch (error) {
-    next(error);
-  }
-});
+  })
+);
 
 export default router;

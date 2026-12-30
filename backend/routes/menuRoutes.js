@@ -1,157 +1,168 @@
 import express from "express";
-import { randomUUID } from "crypto";
-import { readData, writeData } from "../utils/fileStore.js";
+import { randomUUID } from "node:crypto";
+import { route, fields } from "../utils/fileStore.js";
 
 const router = express.Router();
-const FILE = "menu.json";
-const DEFAULT_IMAGE = "/images/food-placeholder.jpg";
+
+const missing = {
+  message: "Food item not found",
+};
+
+// VALIDATE FOOD DETAILS
+function foodData(body = {}) {
+  const {
+    name,
+    category,
+    description,
+    image,
+    price,
+  } = body;
+
+  if (
+    ![name, category, description].every(
+      (s) => typeof s === "string" && s.trim()
+    ) ||
+    !Number.isFinite(Number(price)) ||
+    Number(price) <= 0
+  ) {
+    return null;
+  }
+
+  return {
+    name: name.trim(),
+    category: category.trim(),
+    description: description.trim(),
+    price: Number(price),
+    image:
+      (typeof image === "string" && image.trim()) ||
+      "/images/food-placeholder.jpg",
+  };
+}
 
 // READ ALL FOOD ITEMS
-router.get("/", async (req, res, next) => {
-  try {
-    let items = await readData(FILE);
+router.get(
+  "/",
+  route(async (req, res, db) => {
+    const { category, search } = req.query;
 
-    const search = (req.query.search || "").toLowerCase();
-    const category = req.query.category || "All";
+    const filter =
+      typeof category === "string" &&
+      category &&
+      category !== "All"
+        ? { category }
+        : {};
 
-    if (search) {
-      items = items.filter((item) => item.name.toLowerCase().includes(search));
-    }
+    let items = await db
+      .collection("menu")
+      .find(filter, fields)
+      .toArray();
 
-    if (category !== "All") {
-      items = items.filter((item) => item.category === category);
+    if (typeof search === "string" && search) {
+      items = items.filter((item) =>
+        item.name.toLowerCase().includes(search.toLowerCase())
+      );
     }
 
     res.json(items);
-  } catch (error) {
-    next(error);
-  }
-});
+  })
+);
 
 // READ SINGLE FOOD ITEM
-router.get("/:id", async (req, res, next) => {
-  try {
-    const items = await readData(FILE);
-
-    const item = items.find((item) => item.id === req.params.id);
+router.get(
+  "/:id",
+  route(async (req, res, db) => {
+    const item = await db.collection("menu").findOne(
+      {
+        id: req.params.id,
+      },
+      fields
+    );
 
     if (!item) {
-      return res.status(404).json({
-        message: "Food item not found",
-      });
+      return res.status(404).json(missing);
     }
 
     res.json(item);
-  } catch (error) {
-    next(error);
-  }
-});
+  })
+);
 
 // CREATE FOOD ITEM
-router.post("/", async (req, res, next) => {
-  try {
-    const { name, category, price, description, image } = req.body;
+router.post(
+  "/",
+  route(async (req, res, db) => {
+    const data = foodData(req.body);
 
-    if (
-      !name?.trim() ||
-      !category?.trim() ||
-      !description?.trim() ||
-      !Number.isFinite(Number(price)) ||
-      Number(price) <= 0
-    ) {
+    if (!data) {
       return res.status(400).json({
-        message: "Enter valid food details and price.",
+        message: "Invalid food details",
       });
     }
 
-    const items = await readData(FILE);
-
-    const newItem = {
+    const item = {
       id: randomUUID(),
-      name: name.trim(),
-      category: category.trim(),
-      price: Number(price),
-      description: description.trim(),
-      image: image?.trim() || DEFAULT_IMAGE,
+      ...data,
       available: true,
     };
 
-    items.push(newItem);
+    await db.collection("menu").insertOne({
+      ...item,
+    });
 
-    await writeData(FILE, items);
-
-    res.status(201).json(newItem);
-  } catch (error) {
-    next(error);
-  }
-});
+    res.status(201).json(item);
+  })
+);
 
 // UPDATE FOOD ITEM
-router.put("/:id", async (req, res, next) => {
-  try {
-    const items = await readData(FILE);
+router.put(
+  "/:id",
+  route(async (req, res, db) => {
+    const data = foodData(req.body);
 
-    const index = items.findIndex((item) => item.id === req.params.id);
-
-    if (index === -1) {
-      return res.status(404).json({
-        message: "Food item not found",
-      });
-    }
-
-    const { name, category, price, description, image, available } = req.body;
-
-    if (
-      !name?.trim() ||
-      !category?.trim() ||
-      !description?.trim() ||
-      !Number.isFinite(Number(price)) ||
-      Number(price) <= 0
-    ) {
+    if (!data) {
       return res.status(400).json({
-        message: "Please provide valid food details.",
+        message: "Invalid food details",
       });
     }
 
-    items[index] = {
-      ...items[index],
-      name: name.trim(),
-      category: category.trim(),
-      price: Number(price),
-      description: description.trim(),
-      image: image?.trim() || DEFAULT_IMAGE,
-      available: available !== false,
-    };
+    data.available = req.body.available !== false;
 
-    await writeData(FILE, items);
+    const item = await db.collection("menu").findOneAndUpdate(
+      {
+        id: req.params.id,
+      },
+      {
+        $set: data,
+      },
+      {
+        ...fields,
+        returnDocument: "after",
+      }
+    );
 
-    res.json(items[index]);
-  } catch (error) {
-    next(error);
-  }
-});
+    if (!item) {
+      return res.status(404).json(missing);
+    }
+
+    res.json(item);
+  })
+);
 
 // DELETE FOOD ITEM
-router.delete("/:id", async (req, res, next) => {
-  try {
-    const items = await readData(FILE);
+router.delete(
+  "/:id",
+  route(async (req, res, db) => {
+    const result = await db.collection("menu").deleteOne({
+      id: req.params.id,
+    });
 
-    const updatedItems = items.filter((item) => item.id !== req.params.id);
-
-    if (updatedItems.length === items.length) {
-      return res.status(404).json({
-        message: "Food item not found",
-      });
+    if (!result.deletedCount) {
+      return res.status(404).json(missing);
     }
-
-    await writeData(FILE, updatedItems);
 
     res.json({
       message: "Food item deleted successfully",
     });
-  } catch (error) {
-    next(error);
-  }
-});
+  })
+);
 
 export default router;

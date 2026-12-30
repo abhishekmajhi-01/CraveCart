@@ -1,25 +1,48 @@
-import fs from "fs/promises";
-import path from "path";
-import { fileURLToPath } from "url";
+import "dotenv/config";
+import { MongoClient } from "mongodb";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const dataDir = path.resolve(here, "../data");
+let connection;
 
-export async function readData(fileName) {
-  const filePath = path.join(dataDir, fileName);
-  try {
-    const content = await fs.readFile(filePath, "utf8");
-    return JSON.parse(content);
-  } catch (error) {
-    if (error.code === "ENOENT") {
-      await fs.writeFile(filePath, "[]", "utf8");
-      return [];
-    }
-    throw error;
+// CONNECT TO MONGODB
+export async function getDB() {
+  const uri = process.env.MONGODB_URI;
+
+  if (!uri) {
+    throw new Error("MONGODB_URI is missing");
   }
+
+  if (!connection) {
+    const client = new MongoClient(uri, {
+      maxPoolSize: 5,
+      serverSelectionTimeoutMS: 10000,
+    });
+
+    connection = client.connect().catch(async (error) => {
+      connection = undefined;
+      await client.close();
+      throw error;
+    });
+  }
+
+  const client = await connection;
+
+  return client.db("cravecart");
 }
 
-export async function writeData(fileName, data) {
-  const filePath = path.join(dataDir, fileName);
-  await fs.writeFile(filePath, JSON.stringify(data, null, 2), "utf8");
+// HIDE MONGODB INTERNAL ID
+export const fields = {
+  projection: {
+    _id: 0,
+  },
+};
+
+// HANDLE DATABASE REQUESTS AND ERRORS
+export function route(handler) {
+  return async (req, res, next) => {
+    try {
+      await handler(req, res, await getDB());
+    } catch (error) {
+      next(error);
+    }
+  };
 }
