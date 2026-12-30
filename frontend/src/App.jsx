@@ -12,7 +12,8 @@ import {
 } from "lucide-react";
 import "./style.css";
 
-const API = "http://localhost:5000/api";
+// API CONFIGURATION FOR VERCEL AND LOCALHOST
+const API = import.meta.env.VITE_API_URL || "http://localhost:5000/api";
 
 const money = (n) => `₹${Number(n).toFixed(0)}`;
 
@@ -72,7 +73,10 @@ export default function App() {
   // LOAD MENU AND ORDERS
   async function loadData() {
     try {
-      const [m, o] = await Promise.all([request("/menu"), request("/orders")]);
+      const [m, o] = await Promise.all([
+        request("/menu"),
+        request("/orders"),
+      ]);
 
       setMenu(m);
       setOrders(o);
